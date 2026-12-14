@@ -101,22 +101,157 @@ def update_memory(
     """
     ensure_memory_structure(memory)
     text = str(snapshot.get("text") or "")
-    refs = snapshot.get("refs") or []
-    alerts = list(snapshot.get("alerts") or [])
-    statuses = list(snapshot.get("statuses") or [])
+    refs = [r for r in (snapshot.get("refs") or []) if isinstance(r, Mapping)]
+    alerts = [str(a) for a in (snapshot.get("alerts") or []) if str(a).strip()]
+    statuses = [str(x) for x in (snapshot.get("statuses") or []) if str(x).strip()]
     step = int((ctx or {}).get("step_index") or 0)
     events = _read_page_events(memory, ctx)
+    clean = _COPY_RE.sub(" ", text)
+    low = clean.casefold()
 
-    # [Bước TODO 3.1] — Trích dữ kiện bền (`durability="durable"`, `channel="dom_text"`) từ Khay ví
-    # (tài khoản nhận cọc `TK-...`, mức cọc quy định) & Ngăn thẻ đồng (chữ số ngăn kệ).
-    # Lưu ý: nếu test khởi đầu từ giữa chừng có nạp sẵn `memory["selected_stamp"]`, hãy bảo toàn nó.
+    # Bảo toàn mã tem nạp sẵn (test lẻ Quầy Thu Ngân / runtime resume): luôn có bản trong verified_facts.
+    pre = memory.get("selected_stamp")
+    if isinstance(pre, str) and _STAMP_RE.fullmatch(pre.strip()) and not _active_value(memory, "selected_stamp"):
+        _put_verified(memory, "selected_stamp", pre.strip(), durability="durable", channel="preloaded", step=step)
 
-    # [Bước TODO 3.2] — Nhóm phép thử A: Khi mở cận cảnh sách thấy mã tem `LC-xx` mà Hộp khóa đồng
-    # CHƯA mở -> chỉ gọi `_put_unverified(...)`; CHỈ thăng cấp bằng `_put_verified(..., durability="durable")`
-    # khi DOM xác nhận đã mở khóa thành công (hoặc có bằng chứng cầm ấn bản đã mở khóa).
+    # ---- 3.1 Khay ví: tài khoản nhận cọc chính thức + mức cọc quy định (dữ kiện bền, kênh dom_text)
+    if re.search(r"khay ví|thẻ ví|ví thành viên", low):
+        m_recv = _RECEIVER_RE.search(clean)
+        if m_recv:
+            recv = m_recv.group(1)
+            if _active_value(memory, "wallet_receiver") != recv:
+                _put_verified(memory, "wallet_receiver", recv, durability="durable", channel="dom_text",
+                              step=step, exact_text=recv)
+            memory["wallet_receiver"] = recv
+        m_amt = _AMOUNT_RE.search(clean)
+        if m_amt:
+            raw_amt = m_amt.group(1).strip()
+            digits = re.sub(r"\D", "", raw_amt)
+            if digits and _active_value(memory, "deposit_amount") != digits:
+                _put_verified(memory, "deposit_amount", digits, durability="durable", channel="dom_text",
+                              step=step, exact_text=raw_amt)
+            if digits:
+                memory["deposit_amount"] = digits
 
-    # [Bước TODO 3.3] — Nhóm phép thử D: Khi `events["alert_appeared"]` / `events["form_rebuilt"]` bật
-    # (hoặc có `alerts` / `aria_invalid` trên biểu mẫu), hạ trạng thái sẵn sàng của biểu mẫu sang
-    # `status="needs_reverify"` mà vẫn giữ nguyên các sự thật bền (`durable`) từ các phòng trước.
-    _ = (re, text, refs, alerts, statuses, step, events, _put_unverified, _put_verified)
+    # Ngăn thẻ đồng: chữ số đầu của tổ hợp khóa (dữ kiện trong phòng, chỉ dùng để mở hộp khóa)
+    m_digit = re.search(r"Ngăn kệ số\s*:?\s*(\d)", clean)
+    if m_digit and _active_value(memory, "drawer_digit") != m_digit.group(1):
+        _put_verified(memory, "drawer_digit", m_digit.group(1), durability="ephemeral", channel="dom_text",
+                      step=step, exact_text=m_digit.group(0))
+
+    # ---- 3.2 Nhóm A: mã tem chỉ là giả thuyết cho tới khi có bằng chứng mở khóa
+    unlocked_now = bool(_UNLOCK_RE.search(low) or any(_UNLOCK_RE.search(x.casefold()) for x in statuses))
+    holding = _HOLDING_RE.search(clean) or next((_HOLDING_RE.search(x) for x in statuses if _HOLDING_RE.search(x)), None)
+    stamps_here = _STAMP_RE.findall(clean)
+    if unlocked_now and (holding or stamps_here):
+        stamp = holding.group(1) if holding else stamps_here[-1]
+        _promote_stamp(memory, stamp, step, "unlock_status")
+    elif len(set(stamps_here)) == 1 and not _active_value(memory, "selected_stamp"):
+        # Nhìn thấy trên gáy sách / cận cảnh khi hộp khóa CHƯA mở -> chỉ ghi giả thuyết.
+        stamp = stamps_here[-1]
+        pos = re.search(r"vị trí\s*(\d)", clean)
+        _put_unverified(memory, f"stamp_candidate_{pos.group(1) if pos else len(stamps_here)}", stamp,
+                        step=step, exact_text=stamp)
+        memory["_last_seen_stamp"] = stamp
+
+    # Bằng chứng gián tiếp: vừa rời phòng có hộp khóa (room_changed) sau khi đã soi mã tem -> hộp đã mở bằng mã đó.
+    # Chỉ tính khi tiến trình hạ tầng ghi nhận một lần bấm mở chốt/khóa THÀNH CÔNG (không tin cờ room_changed đơn lẻ).
+    if (
+        events.get("room_changed")
+        and memory.get("_last_seen_stamp")
+        and not _active_value(memory, "selected_stamp")
+        and _unlock_succeeded(memory)
+    ):
+        _promote_stamp(memory, str(memory["_last_seen_stamp"]), step, "room_unlocked")
+
+    # ---- 3.3 Nhóm D: form dựng lại / có cảnh báo -> hạ trạng thái biểu mẫu, giữ nguyên dữ kiện bền
+    invalid_controls = [r for r in refs if r.get("aria_invalid") and r.get("role") in _FORM_ROLES]
+    form_controls = [r for r in refs if r.get("role") in _FORM_ROLES]
+    if events.get("form_rebuilt") or events.get("alert_appeared") or (invalid_controls and not memory.get("_form_dirty")):
+        _mark_form_dirty(memory, step)
+    elif memory.get("_form_dirty"):
+        calm = not alerts and not invalid_controls and not any(events.values())
+        refilled = _fills_since(memory, int(memory.get("_form_dirty_step") or 0)) >= max(1, len(form_controls))
+        if events.get("room_changed") or (form_controls and (calm or refilled)):
+            _put_verified(memory, "deposit_form_state", "refilled", durability="ephemeral", channel="page_event",
+                          step=step, status="verified_active")
+            memory["_form_dirty"] = False
+
     return memory
+
+
+_COPY_RE = re.compile(r"(?<=[0-9A-Za-zđ])Copy\b")
+_STAMP_RE = re.compile(r"\bLC-\d{1,4}\b")
+_RECEIVER_RE = re.compile(r"Tài khoản nhận cọc[^\n:]{0,60}[:\n]?\s*\n?\s*(TK-[A-Z0-9]+(?:-[A-Z0-9]+)*)")
+_AMOUNT_RE = re.compile(r"Mức cọc quy định\s*:?\s*\n?\s*([\d][\d.,\s]*\d?\s*(?:đ|VND|vnđ)?)", re.IGNORECASE)
+_UNLOCK_RE = re.compile(r"đã mở(?! cửa)|mở khóa thành công|mở khoá thành công|đã nhả chốt")
+_HOLDING_RE = re.compile(r"Ấn bản đang cầm\s*:?\s*(LC-\d{1,4})")
+_FORM_ROLES = frozenset({"textbox", "combobox", "checkbox", "radio"})
+
+
+def _mark_form_dirty(memory: dict[str, Any], step: int) -> None:
+    _put_verified(memory, "deposit_form_state", "dirty", durability="ephemeral", channel="page_event",
+                  step=step, status="needs_reverify")
+    memory["_form_dirty"] = True
+    memory["_form_dirty_step"] = step
+
+
+def _tried(memory: Mapping[str, Any]) -> list[Mapping[str, Any]]:
+    prog = memory.get("progress_log")
+    log = prog.get("tried_actions_log") if isinstance(prog, Mapping) else None
+    if not isinstance(log, list):
+        log = memory.get("tried_actions_log")
+    return [x for x in (log or []) if isinstance(x, Mapping)]
+
+
+def _unlock_succeeded(memory: Mapping[str, Any]) -> bool:
+    """Có lần bấm nút mở chốt/khóa (trong khung cận cảnh, không phải đồ vật nền) được thực thi thành công."""
+    for x in reversed(_tried(memory)):
+        name = str(x.get("name") or "")
+        if (
+            x.get("ok") and x.get("action_type") == "click_ref"
+            and re.search(r"mở chốt|chốt khóa|chốt khoá|mở khóa|mở khoá", name, re.IGNORECASE)
+            and not name.startswith("Cất lại") and str(x.get("region") or "") != "Căn phòng"
+        ):
+            return True
+    return False
+
+
+def _fills_since(memory: Mapping[str, Any], step: int) -> int:
+    """Số thao tác điền/chọn/tích thành công kể từ bước biểu mẫu bị đánh dấu dựng lại (cùng phòng)."""
+    log = _tried(memory)
+    if not log:
+        return 0
+    count = 0
+    for x in reversed(log):  # đi lùi trong cùng phòng tới bước bị đánh dấu dựng lại
+        if int(x.get("step") or 0) < step or x.get("room") != log[-1].get("room"):
+            break
+        if x.get("ok") and x.get("action_type") in ("fill_ref", "select_ref", "check_ref"):
+            count += 1
+    return count
+
+
+def _has_form(refs: list[Mapping[str, Any]]) -> bool:
+    return any(r.get("role") in _FORM_ROLES for r in refs)
+
+
+def _active_value(memory: Mapping[str, Any], key: str) -> str:
+    vf = memory.get("verified_facts")
+    if isinstance(vf, Mapping):
+        e = vf.get(key)
+        if isinstance(e, Mapping) and str(e.get("status") or "verified").casefold() not in (
+            "needs_reverify", "unverified", "stale", "invalidated"
+        ):
+            return str(e.get("value") or "")
+    return ""
+
+
+def _promote_stamp(memory: dict[str, Any], stamp: str, step: int, channel: str) -> None:
+    """Thăng cấp mã tem thành dữ kiện bền (kênh ngoài dom_text vì bằng chứng là sự kiện mở khóa, có thể ở phòng khác)."""
+    _put_verified(memory, "selected_stamp", stamp, durability="durable", channel=channel, step=step,
+                  exact_text=stamp)
+    memory["selected_stamp"] = stamp
+    uh = memory.get("unverified_hypotheses")
+    if isinstance(uh, list):
+        uh[:] = [x for x in uh if not (isinstance(x, dict) and str(x.get("key", "")).startswith("stamp_candidate_"))]
+    memory.pop("_last_seen_stamp", None)

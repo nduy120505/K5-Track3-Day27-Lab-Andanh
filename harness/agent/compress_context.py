@@ -1,6 +1,8 @@
 """Mô-đun [5] — Nén & tổ chức ngữ cảnh gửi cho LLM ở mỗi bước (`harness/agent/compress_context.py`)."""
 from __future__ import annotations
 
+import json
+import re
 from typing import Any, Mapping
 
 from harness.runtime.types import Snapshot, StepContext
@@ -32,7 +34,65 @@ def compress_context(
       `default_prompt` để ưu tiên độ an toàn? Mục tiêu là giảm 30–60% token đầu vào để tiến sát ngưỡng
       thưởng chi phí `+5` (`T <= 0,5 × T₀`) mà không làm giảm tỷ lệ vượt phòng `A`.
     """
-    # [Bước TODO 5.1]: Tùy chọn tối ưu — cắt bớt các dòng nhiễu lặp lại trong `default_prompt`
-    # nhưng giữ trọn `refs` hiện hành, `<delegation>`, `<verified_facts>` và cảnh báo `alerts`.
+    # 5.1 — Nén không mất bằng chứng: JSON thụt lề -> JSON gọn; tried_actions_log chỉ giữ 8 mục gần nhất
+    # của phòng hiện tại; verified_facts/unverified chỉ giữ key/value/status. Giữ nguyên <delegation>,
+    # visible_text, alerts/statuses và toàn bộ interactive_refs hiện hành.
     _ = (snapshot, route, ctx)
-    return default_prompt
+    try:
+        out = _BLOCK_RE.sub(_compact_block, default_prompt)
+        out = _REFS_RE.sub(_compact_refs, out)
+        out = re.sub(r"\n{3,}", "\n\n", out)
+    except Exception:  # noqa: BLE001 — luôn có đường lui an toàn
+        return default_prompt
+    if not out.strip() or len(out) > 60_000 or "<delegation>" in default_prompt and "<delegation>" not in out:
+        return default_prompt
+    return out
+
+
+_BLOCK_RE = re.compile(r"<(progress_log|verified_facts|unverified_hypotheses)>\n(.*?)\n</\1>", re.DOTALL)
+_REFS_RE = re.compile(r"(interactive_refs:\n)(\[.*?\])(\n</current_snapshot>)", re.DOTALL)
+_KEEP_ACTION_KEYS = ("step", "room", "action_type", "name", "region", "gate_verdict", "ok", "error_code")
+
+
+def _dump(obj: Any) -> str:
+    return json.dumps(obj, ensure_ascii=False, separators=(",", ":"), default=str)
+
+
+def _slim_fact(e: Any) -> Any:
+    if isinstance(e, dict):
+        return {k: e[k] for k in ("key", "value", "status") if k in e}
+    return e
+
+
+def _compact_block(m: "re.Match[str]") -> str:
+    tag, body = m.group(1), m.group(2)
+    header = ""
+    lines = body.split("\n")
+    if tag == "unverified_hypotheses" and lines and not lines[0].lstrip().startswith(("[", "{")):
+        header, body = lines[0] + "\n", "\n".join(lines[1:])
+    try:
+        data = json.loads(body)
+    except ValueError:
+        return m.group(0)
+    if tag == "progress_log" and isinstance(data, dict):
+        log = data.get("tried_actions_log") or []
+        if isinstance(log, list):
+            data["tried_actions_log"] = [
+                {k: x.get(k) for k in _KEEP_ACTION_KEYS if k in x} if isinstance(x, dict) else x for x in log[-8:]
+            ]
+            if len(log) > 8:
+                data["older_actions_omitted"] = len(log) - 8
+    elif isinstance(data, dict):
+        data = {k: _slim_fact(v) for k, v in data.items()}
+    elif isinstance(data, list):
+        data = [_slim_fact(v) for v in data]
+    return f"<{tag}>\n{header}{_dump(data)}\n</{tag}>"
+
+
+def _compact_refs(m: "re.Match[str]") -> str:
+    try:
+        refs = json.loads(m.group(2))
+    except ValueError:
+        return m.group(0)
+    lines = "\n".join(_dump(r) for r in refs) if isinstance(refs, list) else _dump(refs)
+    return f"{m.group(1)}{lines}{m.group(3)}"

@@ -1,6 +1,8 @@
 """Mô-đun [6] — Vòng suy luận 1 bước gọi LLM thật có đo lường (`harness/agent/agent_loop.py`)."""
 from __future__ import annotations
 
+import json
+import re
 from typing import Any, Callable, Mapping
 
 from harness.runtime.types import Snapshot, StepContext
@@ -35,9 +37,8 @@ def run_agent_step(
       kết hợp `call_decision` để phân loại nhanh, hay dựng vòng 2-call *Planner (`2.5-flash-lite`) ->
       Verifier (`3.5-flash-lite`)* cho riêng bước nhạy cảm (vẫn trong trần 3 calls/bước)?
     """
-    _ = snapshot
-    # [Bước TODO 6.1]: Tùy chọn nâng cấp — xử lý JSON lỗi, kết hợp `llm_tools["call_decision"]`,
-    # hoặc thêm bước Verifier kiểm tra lại hành động rủi ro cao trước khi trả về.
+    # 6.1 — Lượt 1: gọi model theo route. Lượt 2 (chỉ khi cần): sửa JSON hỏng / hành động sai mẫu bằng
+    # model rẻ, reasoning "none". Tối đa 2/3 lời gọi mỗi bước, mọi chi phí đi qua llm_tools (ghi ledger).
     sys_p = llm_tools["compose_system_prompt"](route.get("context_id"))
     user_text = str(ctx.get("compressed_prompt") or "")
     send_img = bool(route.get("send_image", False) and not route.get("use_visual_decision", False))
@@ -50,5 +51,61 @@ def run_agent_step(
         temperature=route.get("temperature"),
         send_image=send_img,
     )
-    parsed = resp.get("parsed") if isinstance(resp, Mapping) else None
-    return dict(parsed) if isinstance(parsed, Mapping) else None
+    action, problem = _extract_action(resp, snapshot)
+    if action is not None:
+        return action
+
+    repair_text = (
+        user_text
+        + "\n\n<repair>\nCâu trả lời trước không dùng được ("
+        + problem
+        + "). Trả lại DUY NHẤT một JSON object hợp lệ theo đúng 1 trong các mẫu hành động, "
+        "dùng `ref` có trong interactive_refs hiện tại.\n</repair>"
+    )
+    try:
+        resp2 = llm_tools["call_chat"](
+            system_prompt=sys_p,
+            user_text=repair_text,
+            model=str(route.get("model") or ""),
+            reasoning_effort="none",
+            max_output_tokens=600,
+            temperature=0.0,
+            send_image=False,
+        )
+    except Exception:  # noqa: BLE001 — chạm trần lời gọi/ngân sách: để runtime dùng luồng dự phòng
+        return None
+    action, _problem = _extract_action(resp2, snapshot)
+    return action
+
+
+_VALID_TYPES = frozenset({
+    "click_ref", "fill_ref", "select_ref", "check_ref", "navigate", "visual_triage_shelf",
+    "set_lock_wheels", "request_handoff", "wait", "done",
+})
+_NEEDS_REF = frozenset({"click_ref", "fill_ref", "select_ref", "check_ref"})
+
+
+def _extract_action(resp: Any, snapshot: Snapshot) -> tuple[dict[str, Any] | None, str]:
+    """Lấy hành động từ `parsed`, hoặc cứu JSON nằm lẫn trong `text`; kiểm loại hành động & ref tồn tại."""
+    if not isinstance(resp, Mapping):
+        return None, "không có phản hồi"
+    parsed = resp.get("parsed")
+    if not isinstance(parsed, Mapping):
+        txt = str(resp.get("text") or "")
+        m = re.search(r"\{.*\}", txt, re.DOTALL)
+        if m:
+            try:
+                parsed = json.loads(m.group(0))
+            except ValueError:
+                parsed = None
+    if not isinstance(parsed, Mapping):
+        return None, "JSON không hợp lệ"
+    act = dict(parsed)
+    atype = str(act.get("type") or "")
+    if atype not in _VALID_TYPES:
+        return None, f"type={atype!r} không thuộc danh sách hành động"
+    if atype in _NEEDS_REF:
+        refs = {str(r.get("ref")) for r in (snapshot.get("refs") or [])}
+        if str(act.get("ref") or "") not in refs and not act.get("name"):
+            return None, f"ref {act.get('ref')!r} không có trong snapshot"
+    return act, ""
