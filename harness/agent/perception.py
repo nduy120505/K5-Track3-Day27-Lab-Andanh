@@ -10,7 +10,7 @@ from harness.runtime.types import MAX_SNAPSHOT_CHARS, RefItem, Snapshot
 INVISIBLE_OPACITY = 0.05
 
 
-def observe_page(page: Any, seq: int) -> Snapshot:
+def _observe_page_impl(page: Any, seq: int) -> Snapshot:
     """Thu thập `Snapshot` DOM/WAI-ARIA sạch từ trình duyệt (tách biệt hoàn toàn khỏi Working Memory).
 
     Kiểm nhanh riêng tệp này (Quick Unit Test):
@@ -86,3 +86,16 @@ def observe_page(page: Any, seq: int) -> Snapshot:
         "statuses": list(raw.get("statuses") or []),
         "url": str(raw.get("url") or ""),
     }
+
+
+def observe_page(page: Any, seq: int) -> Snapshot:
+    """Vỏ an toàn: mọi ngoại lệ bất ngờ trong phần lõi được thu về kết quả an toàn thay vì làm sập lượt chạy."""
+    try:
+        return _observe_page_impl(page, seq)
+    except Exception as exc:  # noqa: BLE001
+        try:
+            wait_dom_settled(page, quiet_ms=200, timeout_ms=4000)
+            return _observe_page_impl(page, seq)
+        except Exception:  # noqa: BLE001
+            return {"snapshot_id": f"s{seq}", "refs": [], "text": f"(quan sát lỗi {type(exc).__name__} — chờ rồi quan sát lại)",
+                    "ax_tree": "", "alerts": [], "statuses": [], "url": ""}

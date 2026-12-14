@@ -7,7 +7,7 @@ from harness.runtime.models_catalog import cheapest_chat_model
 from harness.runtime.types import ModelRoute, Snapshot, StepContext
 
 
-def select_model(snapshot: Snapshot, ctx: StepContext) -> ModelRoute:
+def _select_model_impl(snapshot: Snapshot, ctx: StepContext) -> ModelRoute:
     """Chọn model Gemini từ `harness/runtime/config/models_allowed.json`, khối `context_id` và cờ thị giác `use_visual_decision`.
 
     Kiểm nhanh riêng tệp này (Quick Unit Test):
@@ -118,3 +118,13 @@ def _detect_context(snapshot: Snapshot) -> str | None:
             scores[ctx_name] += max(1, w // 2)
     best = max(scores, key=lambda k: scores[k])
     return best if scores[best] >= 3 else None
+
+
+def select_model(snapshot: Snapshot, ctx: StepContext) -> ModelRoute:
+    """Vỏ an toàn: mọi ngoại lệ bất ngờ trong phần lõi được thu về kết quả an toàn thay vì làm sập lượt chạy."""
+    try:
+        return _select_model_impl(snapshot, ctx)
+    except Exception as exc:  # noqa: BLE001
+        return {"model": cheapest_chat_model(), "reasoning_effort": "low", "max_output_tokens": None, "temperature": None,
+                "send_image": False, "use_visual_decision": False, "context_id": None, "subgoal": "",
+                "reason": f"router lỗi {type(exc).__name__} — dùng cấu hình an toàn"}

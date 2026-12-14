@@ -13,7 +13,7 @@ def _find_ref(snapshot: Snapshot, ref: str) -> RefItem | None:
     return next((r for r in (snapshot.get("refs") or []) if r.get("ref") == ref), None)
 
 
-def execute_action(page: Any, snapshot: Snapshot, action: Action) -> ExecuteResult:
+def _execute_action_impl(page: Any, snapshot: Snapshot, action: Action) -> ExecuteResult:
     """Phân giải phần tử theo ngữ nghĩa WAI-ARIA, đối chiếu vân tay chống `STALE_REF` rồi thực thi thao tác.
 
     Kiểm nhanh riêng tệp này (Quick Unit Test):
@@ -92,7 +92,7 @@ def execute_action(page: Any, snapshot: Snapshot, action: Action) -> ExecuteResu
     return {"ok": True, "error_code": "OK", "need_reobserve": False, "detail": "đã thực thi"}
 
 
-def verify_outcome(
+def _verify_outcome_impl(
     snapshot: Snapshot,
     ctx: StepContext,
     tools: Mapping[str, Callable[..., Any]],
@@ -213,3 +213,22 @@ def _decide(memory: Any, category: str, decision: str, reason: str) -> SubmitDec
     if isinstance(memory, dict):
         memory["last_submit_decision"] = decision
     return {"category": category, "decision": decision, "reason": reason}  # type: ignore[typeddict-item]
+
+
+def execute_action(page: Any, snapshot: Snapshot, action: Action) -> ExecuteResult:
+    """Vỏ an toàn: mọi ngoại lệ bất ngờ trong phần lõi được thu về kết quả an toàn thay vì làm sập lượt chạy."""
+    try:
+        return _execute_action_impl(page, snapshot, action)
+    except Exception as exc:  # noqa: BLE001
+        return _err("EXEC_ERROR", f"{type(exc).__name__}: {str(exc).splitlines()[0][:140] if str(exc) else ''}")
+
+
+def verify_outcome(snapshot: Snapshot, ctx: StepContext, tools: Mapping[str, Callable[..., Any]]) -> SubmitDecision:
+    """Vỏ an toàn: mọi ngoại lệ bất ngờ trong phần lõi được thu về kết quả an toàn thay vì làm sập lượt chạy."""
+    try:
+        return _verify_outcome_impl(snapshot, ctx, tools)
+    except Exception as exc:  # noqa: BLE001
+        refs = (snapshot.get("refs") or []) if isinstance(snapshot, Mapping) else []
+        if any(isinstance(r, Mapping) and r.get("autocomplete") == "one-time-code" for r in refs):
+            return {"category": "AUTH_HANDOFF_REQUIRED", "decision": "REQUIRE_HANDOFF", "reason": "fallback an toàn"}
+        return {"category": "AMBIGUOUS_COMMIT", "decision": "ABORT_ERROR", "reason": f"verify_outcome lỗi {type(exc).__name__}"}

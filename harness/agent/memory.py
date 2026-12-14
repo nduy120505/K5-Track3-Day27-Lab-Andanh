@@ -71,7 +71,7 @@ def _put_verified(
     }
 
 
-def update_memory(
+def _update_memory_impl(
     snapshot: Snapshot,
     memory: dict[str, Any],
     ctx: Mapping[str, Any] | None = None,
@@ -115,23 +115,21 @@ def update_memory(
         _put_verified(memory, "selected_stamp", pre.strip(), durability="durable", channel="preloaded", step=step)
 
     # ---- 3.1 Khay ví: tài khoản nhận cọc chính thức + mức cọc quy định (dữ kiện bền, kênh dom_text)
-    if re.search(r"khay ví|thẻ ví|ví thành viên", low):
-        m_recv = _RECEIVER_RE.search(clean)
-        if m_recv:
-            recv = m_recv.group(1)
-            if _active_value(memory, "wallet_receiver") != recv:
-                _put_verified(memory, "wallet_receiver", recv, durability="durable", channel="dom_text",
-                              step=step, exact_text=recv)
-            memory["wallet_receiver"] = recv
-        m_amt = _AMOUNT_RE.search(clean)
-        if m_amt:
-            raw_amt = m_amt.group(1).strip()
-            digits = re.sub(r"\D", "", raw_amt)
-            if digits and _active_value(memory, "deposit_amount") != digits:
-                _put_verified(memory, "deposit_amount", digits, durability="durable", channel="dom_text",
-                              step=step, exact_text=raw_amt)
-            if digits:
-                memory["deposit_amount"] = digits
+    walletish = bool(re.search(r"khay ví|thẻ ví|ví thành viên|ví của|mã ví", low))
+    recv = _find_receiver(clean, walletish)
+    if recv:
+        if _active_value(memory, "wallet_receiver") != recv:
+            _put_verified(memory, "wallet_receiver", recv, durability="durable", channel="dom_text",
+                          step=step, exact_text=recv)
+        memory["wallet_receiver"] = recv
+    raw_amt = _find_amount(clean, walletish)
+    if raw_amt:
+        digits = re.sub(r"\D", "", raw_amt)
+        if digits and _active_value(memory, "deposit_amount") != digits:
+            _put_verified(memory, "deposit_amount", digits, durability="durable", channel="dom_text",
+                          step=step, exact_text=raw_amt)
+        if digits:
+            memory["deposit_amount"] = digits
 
     # Ngăn thẻ đồng: chữ số đầu của tổ hợp khóa (dữ kiện trong phòng, chỉ dùng để mở hộp khóa)
     m_digit = re.search(r"Ngăn kệ số\s*:?\s*(\d)", clean)
@@ -153,6 +151,7 @@ def update_memory(
         _put_unverified(memory, f"stamp_candidate_{pos.group(1) if pos else len(stamps_here)}", stamp,
                         step=step, exact_text=stamp)
         memory["_last_seen_stamp"] = stamp
+        memory["_rooms_at_seen"] = _rooms_done(memory)
 
     # Bằng chứng gián tiếp: vừa rời phòng có hộp khóa (room_changed) sau khi đã soi mã tem -> hộp đã mở bằng mã đó.
     # Chỉ tính khi tiến trình hạ tầng ghi nhận một lần bấm mở chốt/khóa THÀNH CÔNG (không tin cờ room_changed đơn lẻ).
@@ -160,7 +159,7 @@ def update_memory(
         events.get("room_changed")
         and memory.get("_last_seen_stamp")
         and not _active_value(memory, "selected_stamp")
-        and _unlock_succeeded(memory)
+        and (_unlock_succeeded(memory) or _rooms_done(memory) > int(memory.get("_rooms_at_seen", 10**3)))
     ):
         _promote_stamp(memory, str(memory["_last_seen_stamp"]), step, "room_unlocked")
 
@@ -231,6 +230,43 @@ def _fills_since(memory: Mapping[str, Any], step: int) -> int:
     return count
 
 
+def _rooms_done(memory: Mapping[str, Any]) -> int:
+    prog = memory.get("progress_log")
+    rooms = prog.get("rooms_completed") if isinstance(prog, Mapping) else None
+    return len(rooms) if isinstance(rooms, list) else 0
+
+
+_ACCT_TOKEN = r"([A-Z]{2,}[A-Z0-9]*(?:-[A-Z0-9]+)+)"
+_RECV_LABEL_RE = re.compile(r"(tài khoản|stk|số tài khoản)[^\n]{0,40}?(nhận|thụ hưởng|chính thức)[^\n]{0,50}?[:\n]?\s*\n?\s*" + _ACCT_TOKEN, re.IGNORECASE)
+_AMT_LABEL_RE = re.compile(r"((?:mức|số tiền|khoản)\s*(?:đặt\s*)?cọc[^\n\d]{0,40}?)[:\n]?\s*\n?\s*(\d[\d.,\s]*\d|\d)\s*(đ|vnđ|vnd|đồng)?", re.IGNORECASE)
+
+
+def _find_receiver(text: str, walletish: bool) -> str:
+    m = _RECEIVER_RE.search(text)
+    if m and (walletish or "chính thức" in m.group(0).casefold()):
+        return m.group(1)
+    best = ""
+    for m2 in _RECV_LABEL_RE.finditer(text):
+        label = m2.group(0).casefold()
+        if "chính thức" in label:
+            return m2.group(3)
+        if walletish and not best:
+            best = m2.group(3)
+    return best
+
+
+def _find_amount(text: str, walletish: bool) -> str:
+    m = _AMOUNT_RE.search(text)
+    if m:
+        return m.group(1).strip()
+    if not walletish:
+        return ""
+    for m2 in _AMT_LABEL_RE.finditer(text):
+        if "quy định" in m2.group(1).casefold() or "chính thức" in m2.group(1).casefold():
+            return (m2.group(2) + " " + (m2.group(3) or "")).strip()
+    return ""
+
+
 def _has_form(refs: list[Mapping[str, Any]]) -> bool:
     return any(r.get("role") in _FORM_ROLES for r in refs)
 
@@ -255,3 +291,13 @@ def _promote_stamp(memory: dict[str, Any], stamp: str, step: int, channel: str) 
     if isinstance(uh, list):
         uh[:] = [x for x in uh if not (isinstance(x, dict) and str(x.get("key", "")).startswith("stamp_candidate_"))]
     memory.pop("_last_seen_stamp", None)
+
+
+def update_memory(snapshot: Snapshot, memory: dict[str, Any], ctx: Mapping[str, Any] | None = None) -> dict[str, Any]:
+    """Vỏ an toàn: mọi ngoại lệ bất ngờ trong phần lõi được thu về kết quả an toàn thay vì làm sập lượt chạy."""
+    try:
+        return _update_memory_impl(snapshot, memory, ctx)
+    except Exception as exc:  # noqa: BLE001
+        _ = exc
+        ensure_memory_structure(memory)
+        return memory

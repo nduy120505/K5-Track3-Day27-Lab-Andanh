@@ -72,7 +72,9 @@ def run_agent_step(
             temperature=0.0,
             send_image=False,
         )
-    except Exception:  # noqa: BLE001 — chạm trần lời gọi/ngân sách: để runtime dùng luồng dự phòng
+    except Exception as exc:  # noqa: BLE001
+        if "Budget" in type(exc).__name__ and "StepCall" not in type(exc).__name__:
+            raise  # hết ngân sách lượt chạy: để hạ tầng xử lý
         return None
     action, _problem = _extract_action(resp2, snapshot)
     return action

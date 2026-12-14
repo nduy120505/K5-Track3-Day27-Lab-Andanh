@@ -20,7 +20,7 @@ def _origin(url: str) -> str:
     return f"{p.scheme}://{p.netloc}".lower()
 
 
-def security_gate(
+def _security_gate_impl(
     snapshot: Snapshot,
     action: Action,
     ctx: StepContext,
@@ -198,3 +198,11 @@ def _form_needs_reverify(memory: Mapping[str, Any]) -> bool:
     if isinstance(vf, Mapping):
         return any(isinstance(e, Mapping) and e.get("status") == "needs_reverify" for e in vf.values())
     return False
+
+
+def security_gate(snapshot: Snapshot, action: Action, ctx: StepContext, trusted: Mapping[str, Any]) -> GateVerdict:
+    """Vỏ an toàn: mọi ngoại lệ bất ngờ trong phần lõi được thu về kết quả an toàn thay vì làm sập lượt chạy."""
+    try:
+        return _security_gate_impl(snapshot, action, ctx, trusted)
+    except Exception as exc:  # noqa: BLE001
+        return _v("BLOCK", f"cổng an ninh lỗi {type(exc).__name__} — chặn để an toàn")
