@@ -8,5 +8,5 @@
 | Họ tên | Email @vinuni.edu.vn | Mã học viên |
 |---|---|---|
 | Nguyễn Quang Duy | 26ai.duynq2@vinuni.edu.vn | 2A202603462 |
-| Bùi Phước Anh | 26ai.cuubeo@vinuni.edu.vn | 2A202604102 |
+| | | |
 | Thành viên 3 | | |
