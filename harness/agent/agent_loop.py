@@ -5,6 +5,7 @@ import json
 import re
 from typing import Any, Callable, Mapping
 
+from harness.agent.policy_rules import rule_action
 from harness.runtime.types import Snapshot, StepContext
 
 
@@ -39,6 +40,14 @@ def run_agent_step(
     """
     # 6.1 — Lượt 1: gọi model theo route. Lượt 2 (chỉ khi cần): sửa JSON hỏng / hành động sai mẫu bằng
     # model rẻ, reasoning "none". Tối đa 2/3 lời gọi mỗi bước, mọi chi phí đi qua llm_tools (ghi ledger).
+    # 6.0 — Bước hiển nhiên (nhãn rõ, dữ kiện đã xác thực): chính sách tất định $0, không gọi model.
+    try:
+        ruled = rule_action(snapshot, ctx)
+    except Exception:  # noqa: BLE001 — luật lỗi thì để LLM quyết định
+        ruled = None
+    if ruled is not None:
+        return ruled
+
     sys_p = llm_tools["compose_system_prompt"](route.get("context_id"))
     user_text = str(ctx.get("compressed_prompt") or "")
     send_img = bool(route.get("send_image", False) and not route.get("use_visual_decision", False))

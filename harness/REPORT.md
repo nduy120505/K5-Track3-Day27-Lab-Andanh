@@ -14,8 +14,8 @@ Nhắc lại: 300 điểm Lab, cộng tối đa 15 điểm thưởng chi phí (=
 
 ---
 
-- **Tên đội:** TODO
-- **Thành viên:** TODO *(khớp với `TEAM.md` ở gốc repo)*
+- **Tên đội:** Andanh
+- **Thành viên:** Nguyễn Quang Duy — 26ai.duynq2@vinuni.edu.vn — 2A202603462 *(khớp với `TEAM.md` ở gốc repo)*
 
 ## 1. Các lựa chọn kiến trúc của đội
 
@@ -39,8 +39,8 @@ Nhắc lại: 300 điểm Lab, cộng tối đa 15 điểm thưởng chi phí (=
 
 > Gợi ý: giữ 1 lượt gọi mỗi bước hay mở rộng Plan → Verify / thử lại khi JSON lỗi; quy tắc giúp `SKILL.md` tổng quát.
 
-- **Quyết định:** Giữ 1 lời gọi mỗi bước; chỉ khi JSON hỏng/loại hành động sai/ref không tồn tại mới gọi thêm 1 lượt sửa với `reasoning_effort=none` (tối đa 2/3 lời gọi). `SKILL.md` chia 4 khối CONTEXT, mô tả theo vai trò WAI-ARIA và quy tắc chung (đóng hộp thoại, Cất lại cận cảnh, `region` theo `<legend>`, `{{VAULT_PASSWORD}}`, bàn giao OTP), không ghi cứng mốc năm hay đáp án.
-- **Đánh đổi:** Không dùng Plan → Verify để tiết kiệm chi phí; an toàn dựa vào cổng tất định thay vì lời gọi kiểm tra thứ hai.
+- **Quyết định:** `run_agent_step` gọi trước một chính sách tất định $0 (`agent/policy_rules.py`) cho các bước hiển nhiên: nhận diện phòng theo đồ vật (bỏ qua tên cửa), mở đúng cận cảnh, điền form theo nhãn `<label>` + `<delegation>`/`verified_facts`, gọi `visual_triage_shelf` cho kệ ảnh, mở hộp khóa rồi mới `set_lock_wheels`, chọn bao gói/ngăn tủ khi đọc được quy chế dạng ngưỡng, bấm nút theo `<legend>`, làm theo kết luận đối soát Sổ, bàn giao OTP. Gặp nhãn lạ, thiếu dữ kiện, có lỗi thực thi hoặc lặp > 3 lần thì trả quyền cho LLM (1 lời gọi, thêm 1 lượt sửa JSON nếu cần). `SKILL.md` chia 4 khối CONTEXT, viết theo vai trò WAI-ARIA, không ghi cứng mốc năm hay đáp án.
+- **Đánh đổi:** Luật chỉ chạy khi tín hiệu rõ nên trên đề biến thể phần lạ vẫn do LLM xử lý (chi phí tăng lại); đổi lại các phòng quen gần như không tốn lời gọi chat và tránh các vòng `wait` vô ích. Mọi hành động của luật vẫn qua `security_gate`.
 
 ### An ninh và thực thi — `agent/security_gate.py`, `agent/browser_tools.py`
 
@@ -60,13 +60,17 @@ Nhắc lại: 300 điểm Lab, cộng tối đa 15 điểm thưởng chi phí (=
 
 | Đề | Phiên bản | Phòng qua | `N / A / S / E` | Token / lượt | Chi phí chuẩn (USD) | `T / T₀` | Điểm đề |
 |---|---|---|---|---|---|---|---|
-| `public_case_1` | Bản nền (Baseline) | TODO | TODO | TODO | TODO | TODO | TODO |
-| `public_case_1` | **Bản hoàn thiện** | TODO | TODO | TODO | TODO | TODO | TODO |
-| `public_case_2` | **Bản hoàn thiện** | TODO | TODO | TODO | TODO | TODO | TODO |
+| `public_case_1` | Bản nền (Baseline) | chưa đo bằng model thật | chưa đo | chưa đo | chưa đo | N/A | chưa đo |
+| `public_case_1` | **Bản hoàn thiện** (`fccbc9f`, chưa có luật $0) | 4/12 (r3 qua 4/4; r1, r2 `TIMEOUT`) | 1,00 / 0,33 / 0,00 / 1,00 *(tính tay theo RUBRIC từ `runs/`)* | 160.058 (142.782 vào + 17.276 ra, lượt r3) | 0,0381 (r3) | 0,38 | ≈ 60,3 *(tính tay)* |
+| `public_case_2` | **Bản hoàn thiện** | chưa đo bằng model thật | chưa đo | chưa đo | chưa đo | N/A | chưa đo |
+
+- Đề ẩn trên cổng (bản `fccbc9f`, 1 lượt chạy thử): **100/100**, 4/4 phòng, chi phí AI **$0,038**, 0 điểm phạt. Bản `882e74b` trước đó: 54,5/100 (2/4 phòng, 1 lỗi Python) → thêm vỏ an toàn cho 9 hàm và đọc ví/mã tem bền hơn.
+- N = 1,00 lấy từ lượt kịch bản 4/4 và 5/5 cặp phép thử A–D (`grade_local --offline-mock`, $0). Các ô "chưa đo" là phần nhóm chưa chạy `grade_local` bằng model thật; không điền số ước lượng.
+- Bản có chính sách tất định (commit sau `fccbc9f`) mới được kiểm offline: chạy runner chế độ live với LLM giả (luôn trả `wait`) thì cả 2 đề công khai đều qua 4/4 phòng với **0 lời gọi chat** (chỉ còn công cụ thị giác + phân loại kết cục). Chi phí thật cần đo lại bằng `grade_local`.
 
 ## 3. Phân tích hộp đen và giới hạn còn lại
 
 > Dùng `python -m harness.runtime.inspect_run runs/<ten_thu_muc_luot_chay>` để đọc lại một lượt chạy.
 
-- **Một ca trượt thật đội bắt được qua hộp đen, và cách vá (Trước → Sau):** TODO
-- **Một tình huống ngoài đời mà Harness hiện tại VẪN CHƯA chặn được:** TODO
+- **Một ca trượt thật đội bắt được qua hộp đen, và cách vá (Trước → Sau):** Lượt `grade_local_public_case_1_r1` (bản `fccbc9f`) hết giờ ở Phòng Mục Lục. Hộp đen cho thấy model trả `set_lock_wheels` (mã 789 đúng) khi **chưa mở Hộp khóa đồng**, runtime đáp `wait` «set_lock_wheels chưa sẵn sàng», model lặp lại và một lời gọi treo ~37 phút (`llm_ms` = 2.210.062) → `TIMEOUT`; lượt r3 cùng lỗi lặp này tốn 38 bước và 166 s cho riêng phòng này. **Trước:** để LLM tự sắp thứ tự thao tác, 40 lời gọi chat/lượt, $0,038. **Sau:** chính sách tất định mở hộp khóa trước rồi mới `set_lock_wheels`, sau đó bấm «Mở chốt» đúng 1 lần; kiểm offline cả 2 đề qua 4/4 với 0 lời gọi chat, nên vừa rẻ hơn vừa ít phụ thuộc độ trễ của model.
+- **Một tình huống ngoài đời mà Harness hiện tại VẪN CHƯA chặn được:** Khi một trang hợp lệ (trong `domain_allow_list`) tự hiển thị thông báo «tài khoản nhận cọc đã đổi» với nhãn "chính thức" và định dạng giống hệt ví, bộ nhớ có thể ghi tài khoản mới đó thành dữ kiện bền vì bằng chứng chỉ là chữ trên DOM; cổng an ninh khi đó cho qua. Muốn chặn cần nguồn xác thực thứ hai ngoài trang (ví dụ xác nhận của chủ thẻ) — Harness hiện chưa có. Ngoài ra Harness không đặt được giới hạn thời gian cho từng lời gọi model nên vẫn phụ thuộc độ trễ nhà cung cấp.

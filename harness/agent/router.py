@@ -94,7 +94,10 @@ def _images_lack_description(img_refs: list) -> bool:
 def _detect_context(snapshot: Snapshot) -> str | None:
     """Đoán khối SKILL.md theo tín hiệu cấu trúc WAI-ARIA của trang hiện tại (không đếm thứ tự phòng)."""
     refs = snapshot.get("refs") or []
-    blob = " ".join(f"{r.get('name', '')} {r.get('region', '')}" for r in refs).casefold()
+    blob = " ".join(
+        f"{r.get('name', '')} {r.get('region', '')}" for r in refs
+        if not re.search(r"^(?:cửa|cổng)\b|\(đang kho|\bsang\b", str(r.get("name") or ""), re.IGNORECASE)
+    ).casefold()
     text = str(snapshot.get("text") or "").casefold()
     scores = {"tien_sanh": 0, "muc_luc": 0, "khi_ap": 0, "thu_ngan": 0}
     if any(r.get("autocomplete") == "one-time-code" for r in refs):
